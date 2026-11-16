@@ -1,4 +1,4 @@
-# Voice-Assisted Field Robot Mission Planner
+# 음성 기반 필드 로봇 작업 플래너 (Voice-Assisted Field Robot Mission Planner)
 
 ## Overview
 음성 기반 필드 로봇 작업 플래너는 야외 자율주행 로봇이나 스마트팜 로봇의 안전한 작업 환경을 사전에 판단하기 위한 음성 인터페이스 에이전트 시스템입니다. 
