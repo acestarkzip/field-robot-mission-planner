@@ -1,0 +1,8 @@
+openai
+fastmcp
+python-dotenv
+httpx
+sounddevice
+scipy
+pygame
+gradio
