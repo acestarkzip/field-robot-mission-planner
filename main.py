@@ -6,20 +6,18 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from fastmcp import FastMCP
 
-# 환경 변수 및 OpenAI 클라이언트 초기화
+# 환경 변수 및 초기화
 load_dotenv()
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-# FastMCP 인스턴스 생성
 mcp = FastMCP("FieldRobotPlanner")
 
 # ==========================================
-# 1. MCP 툴 정의 (기상 데이터 & 가상 ROS 2 로봇 상태)
+# 1. MCP 툴 정의
 # ==========================================
 
 @mcp.tool()
 def get_weather(location_name: str = "서울 신대방동", latitude: float = 37.49, longitude: float = 126.92) -> str:
-    """특정 지역의 실시간 기상 데이터(온도, 풍속, 강수량)를 가져옵니다."""
+    """특정 지역의 실시간 기상 데이터를 가져옵니다."""
     url = (
         f"https://api.open-meteo.com/v1/forecast?"
         f"latitude={latitude}&longitude={longitude}"
@@ -34,23 +32,21 @@ def get_weather(location_name: str = "서울 신대방동", latitude: float = 37
             "wind_speed_kmh": current.get("wind_speed_10m"),
             "precipitation_mm": current.get("precipitation")
         }, ensure_ascii=False)
-    return json.dumps({"error": "날씨 정보를 가져오는데 실패했습니다."}, ensure_ascii=False)
+    return json.dumps({"error": "날씨 정보 수신 실패"}, ensure_ascii=False)
 
 @mcp.tool()
-def get_robot_telemetry(robot_id: str = "UGV-Alpha-01") -> str:
-    """(ROS 2 브릿지 시뮬레이션) 로봇의 현재 배터리, 센서, 방수 등급 등 내부 하드웨어 상태를 조회합니다."""
-    # 향후 실제 rclpy (ROS 2) 토픽 구독 데이터로 교체할 수 있는 더미 데이터 구조
+def get_robot_telemetry(robot_id: str = "DEUX-UGV-01") -> str:
+    """로봇의 현재 내부 하드웨어 상태를 조회합니다."""
     telemetry_data = {
         "robot_id": robot_id,
         "battery_percent": 78,
         "motor_temp_c": 42.5,
-        "lidar_status": "NORMAL",
-        "ip_rating": "IP54 (생활 방수만 가능, 우천 시 주행 불가)",
+        "lidar_status": "ACTIVE (Normal)",
+        "ip_rating": "IP54 (우천 주행 불가)",
         "max_safe_wind_speed_kmh": 35.0
     }
     return json.dumps(telemetry_data, ensure_ascii=False)
 
-# OpenAI Function Calling을 위한 툴 스키마 등록
 tools_schema = [
     {
         "type": "function",
@@ -60,11 +56,10 @@ tools_schema = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "location_name": {"type": "string", "description": "지역 이름 (예: 서울, 성수동 등)"},
-                    "latitude": {"type": "number", "description": "위도 (기본값: 37.49)"},
-                    "longitude": {"type": "number", "description": "경도 (기본값: 126.92)"}
-                },
-                "required": []
+                    "location_name": {"type": "string"},
+                    "latitude": {"type": "number"},
+                    "longitude": {"type": "number"}
+                }
             }
         }
     },
@@ -72,48 +67,101 @@ tools_schema = [
         "type": "function",
         "function": {
             "name": "get_robot_telemetry",
-            "description": "로봇의 배터리 잔량, 모터 온도, 방수 등급, 최대 허용 풍속 등 하드웨어 상태를 조회합니다.",
+            "description": "로봇의 배터리 잔량, 모터 온도, 방수 등급 등 하드웨어 상태를 조회합니다.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "robot_id": {"type": "string", "description": "로봇 식별자 (기본값: UGV-Alpha-01)"}
-                },
-                "required": []
+                    "robot_id": {"type": "string"}
+                }
             }
         }
     }
 ]
 
 # ==========================================
-# 2. 핵심 에이전트 파이프라인 (STT -> Agent -> TTS)
+# 2. UI 렌더링 헬퍼 함수 (Bento Grid 카드 생성)
+# ==========================================
+
+def build_telemetry_html(weather_data, robot_data, is_safe=True):
+    w = weather_data or {"location": "대기 중", "temperature_c": "--", "wind_speed_kmh": "--", "precipitation_mm": "--"}
+    r = robot_data or {"robot_id": "DEUX-UGV-01", "battery_percent": 0, "motor_temp_c": "--", "lidar_status": "STANDBY", "ip_rating": "IP54"}
+    
+    status_color = "#10B981" if is_safe else "#EF4444"
+    status_text = "GO (주행 허가)" if is_safe else "NO-GO (주행 통제)"
+    
+    return f"""
+    <div style="font-family: 'Pretendard', sans-serif; color: #E2E8F0;">
+        <!-- 상단 상태 배지 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; background: #1E293B; padding: 14px 20px; border-radius: 12px; border-left: 6px solid {status_color}; margin-bottom: 16px;">
+            <div>
+                <span style="font-size: 12px; color: #94A3B8; text-transform: uppercase; letter-spacing: 1px;">System Decision</span>
+                <div style="font-size: 20px; font-weight: 700; color: #F8FAFC;">{status_text}</div>
+            </div>
+            <div style="text-align: right;">
+                <span style="font-size: 12px; color: #94A3B8;">Target Unit</span>
+                <div style="font-size: 15px; font-weight: 600; color: #38BDF8;">{r.get('robot_id')}</div>
+            </div>
+        </div>
+
+        <!-- Bento Grid 센서 카드 -->
+        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
+            <!-- 기상 카드 -->
+            <div style="background: #0F172A; border: 1px solid #334155; padding: 16px; border-radius: 12px;">
+                <div style="font-size: 13px; color: #38BDF8; font-weight: 600; margin-bottom: 10px;">🌦️ ENVIRONMENT ({w.get('location')})</div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                    <span style="color: #94A3B8;">온도</span>
+                    <span style="font-weight: 600;">{w.get('temperature_c')} °C</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                    <span style="color: #94A3B8;">풍속</span>
+                    <span style="font-weight: 600;">{w.get('wind_speed_kmh')} km/h</span>
+                </div>
+                <div style="display: flex; justify-content: space-between;">
+                    <span style="color: #94A3B8;">강수량</span>
+                    <span style="font-weight: 600;">{w.get('precipitation_mm')} mm</span>
+                </div>
+            </div>
+
+            <!-- 로봇 텔레메트리 카드 -->
+            <div style="background: #0F172A; border: 1px solid #334155; padding: 16px; border-radius: 12px;">
+                <div style="font-size: 13px; color: #A855F7; font-weight: 600; margin-bottom: 10px;">🤖 ROS 2 TELEMETRY</div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                    <span style="color: #94A3B8;">배터리 잔량</span>
+                    <span style="font-weight: 600; color: #10B981;">{r.get('battery_percent')}%</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
+                    <span style="color: #94A3B8;">모터 온도</span>
+                    <span style="font-weight: 600;">{r.get('motor_temp_c')} °C</span>
+                </div>
+                <div style="display: flex; justify-content: space-between;">
+                    <span style="color: #94A3B8;">방수 등급 / LiDAR</span>
+                    <span style="font-weight: 600; font-size: 12px;">{r.get('ip_rating')}</span>
+                </div>
+            </div>
+        </div>
+    </div>
+    """
+
+# ==========================================
+# 3. 에이전트 실행 파이프라인
 # ==========================================
 
 def run_mission_planner(audio_filepath, text_input):
-    # 1. 입력 처리 (음성 파일이 있으면 STT 수행, 없으면 텍스트 입력 사용)
     user_query = ""
     if audio_filepath is not None:
         with open(audio_filepath, "rb") as audio_file:
-            transcript = client.audio.transcriptions.create(
-                model="whisper-1",
-                file=audio_file
-            )
+            transcript = client.audio.transcriptions.create(model="whisper-1", file=audio_file)
         user_query = transcript.text
     elif text_input.strip() != "":
         user_query = text_input.strip()
     else:
-        return "질문을 입력하거나 마이크로 말씀해 주세요.", "대기 중", None
+        return build_telemetry_html(None, None), "명령 대기 중...", "질문을 입력해 주세요.", None
 
-    # 2. LLM 에이전트 설정 및 자율적 Tool 호출 판단
     system_prompt = """
-    당신은 야외 필드 로봇의 안전을 총괄하는 시스템 아키텍트이자 미션 플래너입니다.
-    사용자의 질문을 받으면 반드시 '기상 데이터(get_weather)'와 '로봇 하드웨어 상태(get_robot_telemetry)'를 확인하여 종합적으로 작업 가능 여부를 판단하세요.
-    
-    [안전 판단 기준]
-    - 강수량(precipitation)이 0보다 크고 로봇이 IP54 등급이면 야외 주행 불가 판정을 내리세요.
-    - 풍속이 로봇의 최대 허용 풍속을 넘으면 주행 불가 판정을 내리세요.
-    - 배터리가 30% 이하이면 충전 권고를 하세요.
-    
-    답변은 현장 작업자에게 음성으로 브리핑하듯 3문장 이내로 명확하고 자연스럽게 작성하세요.
+    당신은 야외 필드 로봇의 안전을 총괄하는 AI 미션 플래너입니다.
+    반드시 'get_weather'와 'get_robot_telemetry'를 모두 호출해 데이터를 교차 검증하세요.
+    강수량이 0보다 크거나 풍속이 35km/h를 넘으면 주행 불가(NO-GO) 판정을 내리고, 그렇지 않으면 주행 가능(GO) 판정을 내리세요.
+    답변은 현장 엔지니어에게 브리핑하듯 2~3문장으로 간결하고 전문적으로 작성하세요.
     """
     
     messages = [
@@ -129,9 +177,9 @@ def run_mission_planner(audio_filepath, text_input):
     )
     
     response_message = response.choices[0].message
-    tool_logs = []
+    weather_dict, robot_dict = None, None
+    raw_logs = [f"▶ Command: {user_query}"]
 
-    # 3. LLM이 툴 호출을 결정한 경우 실행
     if response_message.tool_calls:
         messages.append(response_message)
         for tool_call in response_message.tool_calls:
@@ -139,31 +187,33 @@ def run_mission_planner(audio_filepath, text_input):
             func_args = json.loads(tool_call.function.arguments)
             
             if func_name == "get_weather":
-                result = get_weather(**func_args)
+                res_str = get_weather(**func_args)
+                weather_dict = json.loads(res_str)
             elif func_name == "get_robot_telemetry":
-                result = get_robot_telemetry(**func_args)
+                res_str = get_robot_telemetry(**func_args)
+                robot_dict = json.loads(res_str)
             else:
-                result = "{}"
+                res_str = "{}"
                 
-            tool_logs.append(f"[{func_name} 호출 결과]\n{result}")
+            raw_logs.append(f"✔ MCP Tool [{func_name}]: {res_str}")
             messages.append({
                 "tool_call_id": tool_call.id,
                 "role": "tool",
                 "name": func_name,
-                "content": result
+                "content": res_str
             })
             
-        # 툴 결과를 바탕으로 최종 답변 생성
-        final_response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=messages
-        )
+        final_response = client.chat.completions.create(model="gpt-4o-mini", messages=messages)
         answer_text = final_response.choices[0].message.content
     else:
         answer_text = response_message.content
-        tool_logs.append("호출된 툴 없음")
 
-    # 4. TTS 음성 파일 생성
+    # 안전 여부 간단 판별 (강수량이 0 초과이거나 답변에 '불가'가 포함되면 False)
+    is_safe = True
+    if (weather_dict and weather_dict.get("precipitation_mm", 0) > 0) or ("불가" in answer_text):
+        is_safe = False
+
+    # TTS 생성
     output_audio_path = "output.mp3"
     with client.audio.speech.with_streaming_response.create(
         model="gpt-4o-mini-tts",
@@ -172,32 +222,65 @@ def run_mission_planner(audio_filepath, text_input):
     ) as tts_response:
         tts_response.stream_to_file(output_audio_path)
 
-    log_output = f"[인식된 질문]: {user_query}\n\n" + "\n\n".join(tool_logs)
-    return log_output, answer_text, output_audio_path
+    dashboard_html = build_telemetry_html(weather_dict, robot_dict, is_safe)
+    return dashboard_html, answer_text, "\n".join(raw_logs), output_audio_path
 
 # ==========================================
-# 3. Gradio 웹 대시보드 UI 구성
+# 4. 모던 관제 센터 테마 UI (Custom CSS + Blocks)
 # ==========================================
 
-with gr.Blocks(title="Field Robot Mission Planner") as demo:
-    gr.Markdown("# 🤖 Voice-Assisted Field Robot Mission Planner")
-    gr.Markdown("음성 또는 텍스트로 야외 로봇 작업 가능 여부를 질문하면, 기상 데이터와 로봇 상태를 실시간으로 대조하여 브리핑합니다.")
+custom_css = """
+body, .gradio-container { background-color: #0B0F19 !important; color: #F8FAFC !important; }
+.header-box { background: linear-gradient(90deg, #0F172A 0%, #1E293B 100%); padding: 20px 24px; border-radius: 14px; border: 1px solid #334155; margin-bottom: 16px; }
+.primary-btn { background: linear-gradient(135deg, #0284C7 0%, #2563EB 100%) !important; color: white !important; border: none !important; font-weight: 600 !important; border-radius: 10px !important; }
+.primary-btn:hover { opacity: 0.95; transform: translateY(-1px); }
+"""
+
+with gr.Blocks(theme=gr.themes.Base(primary_hue="sky", neutral_hue="slate"), css=custom_css, title="SSS Robotics Mission Planner") as demo:
     
+    # 상단 헤더 영역
+    gr.HTML("""
+    <div class="header-box">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div>
+                <span style="background: #0284C7; color: #E0F2FE; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700;">PHYSICAL AI AGENT</span>
+                <h1 style="margin: 8px 0 4px 0; font-size: 24px; font-weight: 800; color: #F8FAFC;">Field Robot Mission Control</h1>
+                <p style="margin: 0; font-size: 13px; color: #94A3B8;">FastMCP 기상 관측 및 ROS 2 하드웨어 텔레메트리 교차 검증 시스템</p>
+            </div>
+            <div style="text-align: right; font-family: monospace; font-size: 12px; color: #38BDF8;">
+                ● ONLINE | MCP SERVER ACTIVE
+            </div>
+        </div>
+    </div>
+    """)
+
     with gr.Row():
-        with gr.Column():
-            audio_input = gr.Audio(sources=["microphone"], type="filepath", label="1. 마이크로 질문하기")
-            text_input = gr.Textbox(label="또는 텍스트로 질문 입력", placeholder="오늘 밖에서 로봇 주행 테스트해도 될까?")
-            submit_btn = gr.Button("안전 진단 및 미션 플래닝 실행", variant="primary")
+        # 좌측: 오퍼레이터 입력 패널 (비율 4)
+        with gr.Column(scale=4):
+            gr.Markdown("### 🎙️ Operator Command")
+            text_input = gr.Textbox(
+                label="Mission Query (Text)", 
+                placeholder="예: 오늘 밖에 로봇 주행 테스트 가능한지 확인해줘",
+                lines=2
+            )
+            audio_input = gr.Audio(sources=["microphone"], type="filepath", label="Voice Command (STT)")
+            submit_btn = gr.Button("⚡ 안전 진단 및 미션 플래닝 실행", elem_classes="primary-btn", size="lg")
             
-        with gr.Column():
-            telemetry_output = gr.Textbox(label="시스템 진단 로그 (MCP & Telemetry)", lines=8)
-            answer_output = gr.Textbox(label="AI 미션 플래너 브리핑 텍스트", lines=4)
-            audio_output = gr.Audio(label="음성 브리핑 (TTS)", autoplay=True)
+            with gr.Accordion("📡 Raw MCP & Tool Call Logs", open=False):
+                raw_log_output = gr.Code(label="System Logs", language="shell", lines=6)
+
+        # 우측: 로봇 텔레메트리 & 브리핑 대시보드 (비율 6)
+        with gr.Column(scale=6):
+            gr.Markdown("### 📊 Telemetry & Safety Status")
+            telemetry_html_output = gr.HTML(value=build_telemetry_html(None, None, True))
+            
+            briefing_output = gr.Textbox(label="AI Mission Planner Briefing", lines=3, interactive=False)
+            audio_output = gr.Audio(label="Voice Briefing (TTS)", autoplay=True)
 
     submit_btn.click(
         fn=run_mission_planner,
         inputs=[audio_input, text_input],
-        outputs=[telemetry_output, answer_output, audio_output]
+        outputs=[telemetry_html_output, briefing_output, raw_log_output, audio_output]
     )
 
 if __name__ == "__main__":
